@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>Warehouse and delivery</title>
+<style>
+:root{--bg:#F8F9FB;--s:#fff;--s2:#F1F3F6;--t:#20242C;--m:#818894;--b:#E9ECF0;--a:#526D91;--ok:#23845B;--w:#D99A32;--d:#C94B4B}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:15px/1.45 system-ui,-apple-system,Roboto,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+h1{font-size:23px;margin:0}h2{font-size:16px;margin:22px 0 10px}small,.m{color:var(--m)}
+input,select,textarea,button{font:inherit;color:inherit;min-height:44px;border-radius:10px;border:1px solid var(--b);background:var(--s);padding:8px 12px;max-width:100%}
+input,select,textarea{width:100%}:focus-visible{outline:2px solid var(--a);outline-offset:1px}
+button{cursor:pointer;font-weight:550}button:active{transform:scale(.98)}.p{background:var(--a);border-color:var(--a);color:#fff}.x{color:var(--d)}
+label{display:block;font-size:13px;color:var(--m);margin:10px 0}label>*{margin-top:4px;color:var(--t);font-size:15px}
+main{padding:18px 14px 100px;max-width:1100px;margin:auto}.head,.row,.acts{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.head,.row{justify-content:space-between}.head{margin-bottom:14px}.acts{margin-top:10px}
+.card{background:var(--s);border:1px solid var(--b);border-radius:14px;padding:14px;margin-bottom:10px;box-shadow:0 1px 3px #20242c08;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}.stats .card{margin:0}.stats b{display:block;font-size:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:0 10px}
+.tag{font-size:12px;border-radius:20px;padding:3px 10px;background:var(--s2);color:var(--a)}.Delivered,.Active{color:var(--ok)}.Failed,.Cancelled,.Low,.Inactive{color:var(--d)}.Pending{color:var(--w)}
+.empty{text-align:center;color:var(--m);padding:28px;border:1px dashed var(--b);border-radius:14px}
+nav{position:fixed;bottom:0;left:0;right:0;background:var(--s);border-top:1px solid var(--b);display:flex;overflow-x:auto;padding-bottom:env(safe-area-inset-bottom);z-index:2}
+nav button{border:0;flex:1 0 72px;font-size:11px;display:flex;flex-direction:column;align-items:center;padding:7px 4px;color:var(--m)}nav button.on{color:var(--a);background:var(--s2)}
+svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+dialog{border:1px solid var(--b);border-radius:16px;padding:18px;width:min(720px,96vw);max-height:92vh;color:var(--t)}dialog::backdrop{background:#20242c55}
+#toast{position:fixed;top:12px;bottom:auto;height:fit-content;left:12px;right:12px;margin:auto;max-width:420px;border:0;padding:0;background:none}#toast div{background:var(--t);color:#fff;padding:12px 16px;border-radius:12px}
+.tw{overflow-x:auto}table{width:100%;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid var(--b);text-align:right;white-space:nowrap}td:first-child,th:first-child{text-align:left}
+.auth{max-width:400px;margin:7vh auto;padding:14px}.auth button{width:100%;margin-top:8px}
+@media(min-width:800px){nav{top:0;right:auto;width:200px;flex-direction:column;border:0;border-right:1px solid var(--b);padding:14px 8px;gap:4px}nav button{flex:none;flex-direction:row;gap:10px;font-size:14px;padding:10px}main{margin-left:200px;padding:28px}body.guest main{margin:auto}.stats{grid-template-columns:repeat(4,1fr)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;transform:none!important}}
+</style></head><body>
+<div id="app"></div><dialog id="dlg"></dialog><div id="toast" popover="manual"></div>
+<script>
+"use strict";
+/* 1. Configuration */
+const KEY='wdms.v1',SKEY='wdms.session';
+const F={kg:1e6,g:1e3,L:1e6,ml:1e3,m:1e6,pcs:1e6,box:1e6},DIM={kg:'mass',g:'mass',L:'vol',ml:'vol',m:'len',pcs:'pcs',box:'box'},UNITS=['kg','g','pcs','L','m','box'];
+const ST=['Pending','Assigned','In transit','Delivered','Failed','Cancelled'];
+const NEXT={Pending:['Assigned','Cancelled'],Assigned:['In transit','Pending','Cancelled'],'In transit':['Delivered','Failed'],Delivered:[],Failed:['Assigned','Cancelled'],Cancelled:[]};
+class E extends Error{}
+const fail=m=>{throw new E(m)};
+
+/* 2. Data management */
+const fresh=()=>({version:1,seq:1,currency:'UZS',users:[],products:[],customers:[],orders:[],moves:[]});
+let db=fresh(),corrupt=null,view='home',q='',flt='',sort='name',range='30',from='',to='',sid=null;
+const id=(d,p)=>p+(d.seq++)+'-'+Math.random().toString(36).slice(2,6);
+const now=()=>new Date().toISOString();
+function valid(d){
+ const s=v=>typeof v==='string',n=v=>Number.isSafeInteger(v)&&v>=0,A=Array.isArray;
+ if(!d||d.version!==1||!n(d.seq)||!s(d.currency)||!['users','products','customers','orders','moves'].every(k=>A(d[k])&&d[k].every(x=>x&&s(x.id))&&new Set(d[k].map(x=>x.id)).size===d[k].length))return false;
+ const P=new Set(d.products.map(p=>p.id));
+ return d.users.every(u=>s(u.name)&&s(u.username)&&s(u.phone)&&s(u.hash)&&s(u.salt)&&['warehouse','courier'].includes(u.role))
+ &&new Set(d.users.map(u=>u.username.toLowerCase())).size===d.users.length
+ &&(!d.users.length||d.users.some(u=>u.role==='warehouse'&&u.active))
+ &&d.products.every(p=>s(p.name)&&s(p.desc)&&UNITS.includes(p.unit)&&n(p.stock)&&n(p.min)&&n(p.pp)&&n(p.sp))
+ &&d.customers.every(c=>s(c.name)&&s(c.phone)&&s(c.addr)&&s(c.notes))
+ &&d.orders.every(o=>n(o.no)&&ST.includes(o.status)&&s(o.cname)&&s(o.phone)&&s(o.addr)&&s(o.created)&&A(o.history)&&o.history.every(h=>h&&s(h.status)&&s(h.at))&&o.held&&Object.entries(o.held).every(([k,v])=>P.has(k)&&n(v))&&A(o.lines)&&o.lines.length&&o.lines.every(l=>P.has(l.pid)&&s(l.name)&&F[l.unit]&&UNITS.includes(l.pu)&&DIM[l.unit]===DIM[l.pu]&&n(l.q)&&l.q>0&&n(l.pp)&&n(l.sp)))
+ &&d.moves.every(m=>s(m.pid)&&s(m.name)&&UNITS.includes(m.unit)&&s(m.type)&&n(m.prev)&&n(m.next)&&Number.isSafeInteger(m.diff)&&s(m.reason)&&s(m.at)&&s(m.user));
+}
+function load(){
+ try{const raw=localStorage.getItem(KEY);corrupt=null;if(!raw){db=fresh();return}
+  try{const d=JSON.parse(raw);if(!valid(d))throw 0;db=d}catch(e){corrupt=raw;db=fresh()}}
+ catch(e){say('Browser storage is unavailable. Open this file in a regular browser window.')}
+}
+/* All changes run on a copy: any error leaves stored data untouched. */
+function tx(fn){
+ load();if(corrupt)fail('Stored data is damaged.');
+ const d=structuredClone(db),r=fn(d);
+ try{localStorage.setItem(KEY,JSON.stringify(d))}catch(e){fail('Could not save. Browser storage is full or blocked.')}
+ db=d;return r;
+}
+
+/* 3. Authentication (demonstration only) */
+function hash(p,salt){let a=2166136261,b=5381;const s=salt+p;for(let r=0;r<500;r++)for(let i=0;i<s.length;i++){a=Math.imul(a^s.charCodeAt(i)^r,16777619);b=Math.imul(b,33)^s.charCodeAt(i)^a}return(a>>>0).toString(16)+(b>>>0).toString(16)}
+const me=()=>db.users.find(u=>u.id===sid&&u.active);
+function session(v){sid=v;try{v?localStorage.setItem(SKEY,v):localStorage.removeItem(SKEY)}catch(e){}}
+function saveUser(d,f,u,role){
+ const name=text(f.name,'Name'),username=text(f.username,'Username').toLowerCase(),phone=phoneOf(f.phone);
+ if(!/^[a-z0-9_.]{3,30}$/.test(username))fail('Username: 3–30 letters, digits, dots or underscores.');
+ if(d.users.some(x=>x.username.toLowerCase()===username&&x.id!==u?.id))fail('That username is already taken.');
+ if((!u||f.password)&&f.password.length<6)fail('Password needs at least 6 characters.');
+ if(!u){u={id:id(d,'U'),role,active:true,salt:Math.random().toString(36).slice(2),hash:''};d.users.push(u)}
+ Object.assign(u,{name,username,phone});if(f.password)u.hash=hash(f.password,u.salt);return u;
+}
+
+/* 4. Permissions */
+function need(d,role){const u=d.users.find(x=>x.id===sid&&x.active);if(!u||role&&u.role!==role)fail('You do not have permission for this action.');return u}
+const courierView=o=>({id:o.id,no:o.no,cname:o.cname,phone:o.phone,addr:o.addr,status:o.status,reason:o.reason||'',created:o.created,history:o.history.map(h=>({status:h.status,at:h.at,note:h.note||''})),lines:o.lines.map(l=>({name:l.name,qty:dec(l.q,F[l.unit]),unit:l.unit}))});
+
+/* 5. Calculation engine: integers only. Money in 1/100, quantity in base units. */
+function num(v,scale,label){
+ v=String(v??'').trim().replace(/[\s]/g,'').replace(',','.');const k=Math.round(Math.log10(scale));
+ const m=v.match(/^(\d+)(?:\.(\d*))?$/);if(!m)fail(label+': enter a number of zero or more.');
+ if((m[2]||'').replace(/0+$/,'').length>k)fail(label+': too many decimal places.');
+ const r=Number(BigInt(m[1])*BigInt(scale)+BigInt((m[2]||'').slice(0,k).padEnd(k,'0')||0));
+ if(!Number.isSafeInteger(r))fail(label+' is too large.');return r;
+}
+function dec(n,scale){const k=Math.round(Math.log10(scale)),s=String(Math.abs(n)).padStart(k+1,'0'),frac=s.slice(s.length-k).replace(/0+$/,'');return(n<0?'-':'')+s.slice(0,s.length-k)+(k&&frac?'.'+frac:'')}
+function qty(v,unit,label='Quantity'){const r=num(v,F[unit],label);if((unit==='pcs'||unit==='box')&&r%F[unit])fail(label+': '+unit+' must be a whole number.');return r}
+const money=(v,l)=>num(v,100,l);
+const amount=(price,base,pu)=>Number((BigInt(price)*BigInt(base)+BigInt(F[pu]/2))/BigInt(F[pu]));
+function calc(lines){
+ const t={cost:0,sales:0,profit:0,q:{}};
+ for(const l of lines){if(DIM[l.unit]!==DIM[l.pu])fail('Incompatible units for '+l.name+'.');const c=amount(l.pp,l.q,l.pu),s=amount(l.sp,l.q,l.pu);t.cost+=c;t.sales+=s;t.q[l.pu]=(t.q[l.pu]||0)+l.q}
+ if(!Number.isSafeInteger(t.cost)||!Number.isSafeInteger(t.sales))fail('The total is too large.');
+ t.profit=t.sales-t.cost;return t;
+}
+
+/* 6. Inventory engine */
+function move(d,pid,diff,type,reason){
+ const p=d.products.find(x=>x.id===pid);if(!p)fail('Product not found.');
+ const prev=p.stock,next=prev+diff;
+ if(next<0)fail(`Not enough ${p.name}: ${dec(prev,F[p.unit])} ${p.unit} available.`);
+ if(!Number.isSafeInteger(next))fail('Stock value is too large.');
+ p.stock=next;p.updated=now();
+ d.moves.push({id:id(d,'M'),pid,name:p.name,unit:p.unit,type,prev,diff,next,reason,at:now(),user:need(d).name});
+}
+/* Applies only the difference between what an order holds and what it should hold. */
+function setHeld(d,o,want,reason){
+ for(const pid of new Set([...Object.keys(o.held),...Object.keys(want)])){
+  const diff=(o.held[pid]||0)-(want[pid]||0);
+  if(diff)move(d,pid,diff,diff<0?'Order deduction':'Order return',reason+' #'+o.no);
+ }
+ o.held={...want};
+}
+const isLow=p=>!p.archived&&p.stock<=p.min;
+
+/* 7. Order management */
+const findO=(d,oid)=>d.orders.find(o=>o.id===oid)||fail('Order not found.');
+function log(d,o,status,note=''){o.history.push({status,at:now(),by:need(d).name,note})}
+function saveOrder(f,rows,oid,ver){
+ tx(d=>{need(d,'warehouse');
+  const old=oid?findO(d,oid):null;
+  if(old&&!['Pending','Assigned'].includes(old.status))fail('Only pending or assigned orders can be edited.');
+  if(old&&old.history.length!==ver)fail('This order changed in the meantime. Reopen it.');
+  if(!rows.length)fail('Add at least one product.');
+  const seen=new Set(),lines=rows.map(r=>{
+   const p=d.products.find(x=>x.id===r.pid);if(!p)fail('Select a product in every row.');
+   if(seen.has(p.id))fail(p.name+' appears twice. Combine the rows.');seen.add(p.id);
+   if(p.archived&&!old?.held[p.id])fail(p.name+' is archived.');
+   if(DIM[r.unit]!==DIM[p.unit])fail('Incompatible units for '+p.name+'.');
+   const n=qty(r.qty,r.unit);if(!n)fail('Quantity must be more than zero.');
+   return{pid:p.id,name:p.name,pu:p.unit,unit:r.unit,q:n,pp:money(r.pp,'Purchase price'),sp:money(r.sp,'Selling price')}});
+  calc(lines);
+  const cname=text(f.cname,'Customer name'),phone=phoneOf(f.phone),addr=text(f.addr,'Delivery address');
+  let c=d.customers.find(x=>digits(x.phone)===digits(phone));
+  if(!c){c={id:id(d,'C'),name:cname,phone,addr,notes:''};d.customers.push(c)}
+  const o=old||{id:id(d,'O'),no:d.orders.reduce((m,x)=>Math.max(m,x.no),1000)+1,created:now(),status:'Pending',history:[],held:{},courier:''};
+  Object.assign(o,{cid:c.id,cname,phone,addr,lines});
+  if(!old)d.orders.push(o);
+  setHeld(d,o,Object.fromEntries(lines.map(l=>[l.pid,l.q])),old?'Order edit':'New order');
+  log(d,o,o.status,old?'Order edited':'Order created');
+  if(f.courier!==(o.courier||''))assign(d,o,f.courier);
+ });
+}
+/* 8. Delivery management */
+function assign(d,o,cid){
+ need(d,'warehouse');
+ if(!['Pending','Assigned','Failed'].includes(o.status))fail('The courier cannot be changed at this stage.');
+ if(cid&&!d.users.some(u=>u.id===cid&&u.role==='courier'&&u.active))fail('Choose an active courier.');
+ if(o.status==='Failed'){if(!cid)fail('Choose a courier for the new attempt.');if(!Object.keys(o.held).length)fail('Stock was returned. Create a new order.')}
+ o.courier=cid;o.status=cid?'Assigned':'Pending';
+ log(d,o,o.status,cid?'Courier: '+d.users.find(u=>u.id===cid).name:'Courier removed');
+}
+function setStatus(oid,to,reason=''){
+ tx(d=>{const u=need(d),o=findO(d,oid);
+  if(u.role==='courier'&&(o.courier!==u.id||!['In transit','Delivered','Failed'].includes(to)))fail('You cannot make this change.');
+  if(!NEXT[o.status].includes(to))fail(`An order cannot go from ${o.status} to ${to}.`);
+  if(to==='Assigned')fail('Use courier assignment.');
+  if(to==='Failed'){reason=text(reason,'Failure reason');o.reason=reason}
+  if(to==='Cancelled'&&o.status!=='Failed')setHeld(d,o,{},'Cancellation');
+  if(to==='Pending')o.courier='';
+  if(to==='Delivered')o.deliveredAt=now();
+  o.status=to;log(d,o,to,reason);
+ });
+}
+function returnStock(oid){tx(d=>{need(d,'warehouse');const o=findO(d,oid);if(!['Failed','Cancelled'].includes(o.status)||!Object.keys(o.held).length)fail('There is nothing to return.');setHeld(d,o,{},'Confirmed physical return');log(d,o,o.status,'Stock return confirmed')})}
+
+/* 9. Analytics */
+const day=s=>{const d=new Date(s);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+function inRange(s){const t=day(s),ago=n=>day(Date.now()-n*864e5);if(range==='all')return true;if(range==='1')return t===ago(0);if(range==='month')return t.slice(0,7)===ago(0).slice(0,7);if(range==='custom')return(!from||t>=from)&&(!to||t<=to);return t>=ago(+range-1)&&t<=ago(0)}
+const totals=os=>calc(os.flatMap(o=>o.lines));
+
+/* 10. UI components */
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const digits=s=>String(s).replace(/\D/g,'');
+function text(v,label){v=String(v??'').trim();if(!v)fail(label+' is required.');return v.slice(0,500)}
+function phoneOf(v){v=text(v,'Phone');if(!/^\+?[\d\s()-]+$/.test(v)||digits(v).length<7)fail('Enter a valid phone number.');return v}
+const cur=n=>(n<0?'-':'')+dec(Math.abs(n),100).replace(/\B(?=(\d{3})+(?!\d)(?=[^.]*(\.|$)))/g,' ')+' '+esc(db.currency);
+const Q=(n,u)=>dec(n,F[u])+' '+u;
+const when=s=>esc(new Date(s).toLocaleString());
+const sumQ=m=>Object.entries(m).map(([u,n])=>Q(n,u)).join(', ')||'0';
+const tag=s=>`<span class="tag ${esc(s.split(' ')[0])}">${esc(s)}</span>`;
+const btn=(a,label,arg='',cls='')=>`<button type="button" class="${cls}" data-a="${a}" data-id="${esc(arg)}">${label}</button>`;
+const inp=(name,label,val='',type='text',extra='')=>`<label>${label}<input name="${name}" type="${type}" value="${esc(val)}" ${type==='number'?'inputmode="decimal"':''} ${extra}></label>`;
+const sel=(name,label,opts,val,extra='')=>`<label>${label}<select name="${name}" ${extra}>${opts.map(([v,t])=>`<option value="${esc(v)}" ${v===val?'selected':''}>${esc(t)}</option>`).join('')}</select></label>`;
+const empty=t=>`<div class="empty">${t}</div>`;
+const list=(a,f,t)=>a.length?a.map(f).join(''):empty(t);
+const stats=a=>`<div class="stats">${a.map(([k,v])=>`<div class="card"><small>${k}</small><b>${v}</b></div>`).join('')}</div>`;
+const head=(t,a='')=>`<div class="head"><h1>${t}</h1>${a}</div>`;
+let toastT;
+function say(m){const t=$('#toast');t.innerHTML=`<div role="status">${esc(m)}</div>`;try{t.hidePopover?.();t.showPopover?.()}catch(e){}clearTimeout(toastT);toastT=setTimeout(()=>{try{t.hidePopover?.()}catch(e){}t.innerHTML=''},3500)}
+let onSubmit=null;
+function modal(title,body,submit,label='Save'){
+ onSubmit=submit;$('#dlg').innerHTML=`<form novalidate><div class="row"><h2>${title}</h2>${btn('close','Close')}</div>${body}${submit?`<div class="acts"><button class="p">${label}</button></div>`:''}</form>`;
+ if(!$('#dlg').open)$('#dlg').showModal();
+}
+const close=()=>{onSubmit=null;$('#dlg').close()};
+const ask=(msg,fn)=>modal('Please confirm',`<p>${esc(msg)}</p>`,()=>{fn();return true},'Confirm');
+
+const orderCard=o=>{const c=me().role==='courier';return`<div class="card"><div class="row"><b>#${o.no} ${esc(o.cname)}</b>${tag(o.status)}</div><div>${esc(o.addr)}</div><small>${when(o.created)}</small><div class="row"><b>${c?'':cur(totals([o]).sales)}</b>${btn('order','Details',o.id)}</div></div>`};
+function productCards(){
+ let a=db.products.filter(p=>(flt==='archived'?p.archived:!p.archived)&&(flt!=='low'||isLow(p))&&(p.name+' '+p.desc).toLowerCase().includes(q.toLowerCase()));
+ a.sort((x,y)=>sort==='name'?x.name.localeCompare(y.name):sort==='stock'?x.stock/F[x.unit]-y.stock/F[y.unit]:x.sp-y.sp);
+ return list(a,p=>`<div class="card"><div class="row"><b>${esc(p.name)}</b>${isLow(p)?tag('Low stock'):''}</div><div class="row"><span>${Q(p.stock,p.unit)}</span><span>${cur(p.sp)} / ${p.unit}</span></div><div class="acts">${btn('product','Details',p.id)}${p.archived?btn('restore','Restore',p.id):btn('editP','Edit',p.id)+btn('stock','Stock',p.id)+btn('delP','Delete',p.id,'x')}</div></div>`,'No products here. Add a product or change the filter.');
+}
+function orderCards(){
+ const u=me();let a=db.orders.filter(o=>u.role==='warehouse'||o.courier===u.id);
+ if(u.role==='courier'){a=a.map(courierView).filter(o=>view==='done'?o.status==='Delivered':o.status!=='Delivered'&&o.status!=='Cancelled')}
+ else if(flt)a=a.filter(o=>o.status===flt);
+ const s=q.toLowerCase();return list(a.filter(o=>`#${o.no} ${o.cname} ${o.phone} ${o.addr}`.toLowerCase().includes(s)).reverse(),orderCard,'No orders to show.');
+}
+function customerCards(){return list(db.customers.filter(c=>(c.name+c.phone+c.addr).toLowerCase().includes(q.toLowerCase())),c=>`<div class="card"><b>${esc(c.name)}</b><div>${esc(c.phone)}<br>${esc(c.addr)}</div><small>${esc(c.notes)}</small><div class="acts">${btn('history','Order history',c.id)}${btn('editC','Edit',c.id)}</div></div>`,'No customers found.')}
+const moveCard=m=>`<div class="card"><div class="row"><b>${esc(m.name)}</b><span>${m.diff>0?'+':''}${Q(m.diff,m.unit)}</span></div><div>${esc(m.type)}: ${Q(m.prev,m.unit)} to ${Q(m.next,m.unit)}</div><small>${esc(m.reason)}. ${esc(m.user)}, ${when(m.at)} (${esc(m.id)})</small></div>`;
+const search=()=>`<input id="search" aria-label="Search" placeholder="Search" value="${esc(q)}">`;
+
+/* Screens */
+const PAGES={
+ home(){const live=db.products.filter(p=>!p.archived),os=db.orders,c=s=>os.filter(o=>o.status===s).length,t=totals(os.filter(o=>o.status==='Delivered')),m={};live.forEach(p=>m[p.unit]=(m[p.unit]||0)+p.stock);
+  return head('Dashboard',btn('newO','New order','','p'))+stats([['Total products',live.length],['Total inventory',sumQ(m)],['Low stock',live.filter(isLow).length],['Pending orders',c('Pending')],['Assigned',c('Assigned')],['In transit',c('In transit')],['Delivered',c('Delivered')],['Cancelled',c('Cancelled')],['Total sales',cur(t.sales)],['Purchase costs',cur(t.cost)],['Gross profit',cur(t.profit)]])
+  +'<h2>Low-stock alerts</h2>'+list(live.filter(isLow),p=>`<div class="card row"><b>${esc(p.name)}</b><span class="x">${Q(p.stock,p.unit)}</span></div>`,'Stock levels are fine.')
+  +'<h2>Recent orders</h2>'+list(os.slice(-4).reverse(),orderCard,'No orders yet.')
+  +'<h2>Delivery activity</h2>'+list(os.flatMap(o=>o.history.map(h=>({...h,no:o.no}))).sort((a,b)=>b.at.localeCompare(a.at)).slice(0,5),h=>`<div class="card"><div class="row"><b>#${h.no}</b>${tag(h.status)}</div><small>${esc(h.note)} ${when(h.at)}</small></div>`,'No activity yet.')
+  +'<h2>Recent inventory movements</h2>'+list(db.moves.slice(-4).reverse(),moveCard,'No movements yet.')},
+ products(){return head('Products',btn('editP','Add product','','p'))+search()+`<div class="grid">${sel('flt','Filter',[['','All active'],['low','Low stock'],['archived','Archived']],flt)}${sel('sort','Sort by',[['name','Name'],['stock','Stock'],['price','Selling price']],sort)}</div><div id="list">${productCards()}</div>`},
+ stock(){return head('Inventory',btn('stock','Record movement','','p'))+list(db.moves.slice().reverse(),moveCard,'Movements appear here when stock changes.')},
+ orders(){return head('Orders',btn('newO','New order','','p'))+search()+sel('flt','Status',[['','All'],...ST.map(s=>[s,s])],flt)+`<div id="list">${orderCards()}</div>`},
+ deliveries(){return head('My deliveries')+search()+`<div id="list">${orderCards()}</div>`},
+ done(){return head('Completed')+search()+`<div id="list">${orderCards()}</div>`},
+ customers(){return head('Customers',btn('editC','Add customer','','p'))+search()+`<div id="list">${customerCards()}</div>`},
+ couriers(){return head('Couriers',btn('editU','Add courier','','p'))+list(db.users.filter(u=>u.role==='courier'),u=>{const a=db.orders.filter(o=>o.courier===u.id),n=s=>a.filter(o=>o.status===s).length;return`<div class="card"><div class="row"><b>${esc(u.name)}</b>${tag(u.active?'Active':'Inactive')}</div><div>${esc(u.username)}, ${esc(u.phone)}</div><small>${n('Assigned')} assigned, ${n('In transit')} in transit, ${n('Delivered')} delivered, ${n('Failed')} failed</small><div class="acts">${btn('editU','Edit',u.id)}${btn('toggle',u.active?'Deactivate':'Activate',u.id)}${btn('work','Activity',u.id)}</div></div>`},'No couriers yet.')},
+ reports(){const os=db.orders.filter(o=>o.status==='Delivered'&&inRange(o.deliveredAt||o.created)),t=totals(os),perf={};os.flatMap(o=>o.lines).forEach(l=>(perf[l.pid]||=[]).push(l));const live=db.products.filter(p=>!p.archived);
+  return head('Financial reports')+`<div class="grid">${sel('range','Period',[['1','Today'],['7','Last 7 days'],['30','Last 30 days'],['month','Current month'],['custom','Custom dates'],['all','All time']],range)}${range==='custom'?inp('from','From',from,'date')+inp('to','To',to,'date'):''}</div>`
+  +stats([['Total sales',cur(t.sales)],['Purchase costs',cur(t.cost)],['Gross profit',cur(t.profit)],['Delivered orders',os.length],['Pending orders',db.orders.filter(o=>o.status==='Pending'&&inRange(o.created)).length],['Active products',live.length],['Low stock',live.filter(isLow).length],['Stock value at cost',cur(live.reduce((s,p)=>s+amount(p.pp,p.stock,p.unit),0))]])
+  +'<p class="m">Sales count delivered orders only, by delivery date. Gross profit is sales minus purchase cost. It is not net profit: delivery, salaries, rent and tax are not deducted.</p><h2>Product performance</h2>'+(os.length?`<div class="card tw"><table><tr><th>Product</th><th>Quantity</th><th>Sales</th><th>Cost</th><th>Gross profit</th></tr>${Object.values(perf).map(a=>{const x=calc(a);return`<tr><td>${esc(a[0].name)}</td><td>${sumQ(x.q)}</td><td>${cur(x.sales)}</td><td>${cur(x.cost)}</td><td>${cur(x.profit)}</td></tr>`}).join('')}</table></div>`:empty('No delivered orders in this period.'))},
+ account(){const u=me();return head('Account')+`<div class="card"><b>${esc(u.name)}</b><div>${esc(u.username)}, ${esc(u.phone)}</div><small>Role: ${u.role}</small><div class="acts">${btn('profile','Edit profile','','p')}${btn('logout','Log out')}</div></div>`+(u.role==='warehouse'?`<h2>Settings and data</h2><div class="card"><div class="acts">${btn('currency','Currency')}${btn('export','Export JSON backup')}${btn('import','Import JSON')}${btn('reset','Reset all data','','x')}</div><p class="m">Data is stored only in this browser and is not secure storage. Backups contain all records, including password hashes. Keep them private.</p></div>`:'')}
+};
+
+/* 11. Navigation */
+const ICON={home:'M3 11l9-8 9 8M5 10v10h14V10',products:'M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10',stock:'M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4',orders:'M6 3h12v18H6zM9 8h6M9 12h6M9 16h3',customers:'M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-8 15-8 16 0',couriers:'M2 6h11v10H2zM13 9h5l4 4v3h-9M6 19a1 1 0 100-2 1 1 0 000 2M18 19a1 1 0 100-2 1 1 0 000 2',reports:'M4 20V10M10 20V4M16 20v-7M22 20H2',account:'M4 7h16M4 12h16M4 17h16',done:'M4 12l5 5L20 6'};ICON.deliveries=ICON.couriers;
+function render(){
+ const u=me(),app=$('#app');document.body.className=u?'':'guest';
+ if(!u){if($('#dlg').open&&!corrupt)close();return authScreen(app)}
+ const nav=u.role==='warehouse'?['home','orders','products','stock','customers','couriers','reports','account']:['deliveries','done','account'];
+ if(!nav.includes(view)){view=nav[0];q=flt=''}
+ app.innerHTML=`<nav>${nav.map(v=>`<button data-a="nav" data-id="${v}" class="${v===view?'on':''}"><svg viewBox="0 0 24 24"><path d="${ICON[v]}"/></svg>${v==='home'?'Dashboard':v==='done'?'Completed':v[0].toUpperCase()+v.slice(1)}</button>`).join('')}</nav><main>${PAGES[view]()}</main>`;
+}
+let reg=false;
+function authScreen(app){
+ if(corrupt){app.innerHTML=`<main class="auth"><h1>Saved data is damaged</h1><p>Nothing has been overwritten. Download a copy first, then import a backup or start fresh.</p>${btn('raw','Download damaged data')}${btn('import','Import a backup')}${btn('reset','Start fresh','','x')}</main>`;return}
+ const setup=!db.users.length,r=setup||reg;
+ app.innerHTML=`<main class="auth"><h1>${setup?'Set up your warehouse':r?'Register as courier':'Log in'}</h1><p class="m">${setup?'Create the protected warehouse account.':r?'A warehouse user must activate your account.':'Warehouse and delivery management'}</p><form id="auth" class="card" novalidate>${r?inp('name','Full name')+inp('phone','Phone','','tel'):''}${inp('username','Username','','text','autocomplete="username" autocapitalize="none"')}${inp('password','Password','','password')}<button class="p">${setup?'Create account':r?'Register':'Log in'}</button>${setup?btn('import','Restore from backup'):btn('mode',r?'Back to login':'Register as courier')}</form></main>`;
+}
+
+/* Forms */
+const courierOpts=()=>[['','Not assigned'],...db.users.filter(u=>u.role==='courier'&&u.active).map(u=>[u.id,u.name])];
+function productForm(p){
+ const used=p&&(p.stock||db.moves.some(m=>m.pid===p.id));
+ modal(p?'Edit product':'Add product',inp('name','Product name',p?.name)+`<label>Description<textarea name="desc">${esc(p?.desc)}</textarea></label><div class="grid">${sel('unit','Unit',(used?[p.unit]:UNITS).map(u=>[u,u]),p?.unit||'pcs')}${inp('pp','Purchase price per unit',p?dec(p.pp,100):'','number')}${inp('sp','Selling price per unit',p?dec(p.sp,100):'','number')}${p?'':inp('stock','Opening stock','0','number')}${inp('min','Minimum stock',p?dec(p.min,F[p.unit]):'0','number')}</div>`,f=>{tx(d=>{need(d,'warehouse');
+  const name=text(f.name,'Product name');if(d.products.some(x=>!x.archived&&x.id!==p?.id&&x.name.toLowerCase()===name.toLowerCase()))fail('A product with this name already exists.');
+  let x=p&&d.products.find(y=>y.id===p.id);const v={name,desc:f.desc.trim(),unit:f.unit,pp:money(f.pp,'Purchase price'),sp:money(f.sp,'Selling price'),min:qty(f.min,f.unit,'Minimum stock'),updated:now()};
+  if(x)Object.assign(x,v);else{const s=qty(f.stock,f.unit,'Opening stock');x={id:id(d,'P'),stock:0,created:now(),...v};d.products.push(x);if(s)move(d,x.id,s,'Incoming','Opening stock')}});return true});
+}
+function stockForm(pid){
+ const ps=db.products.filter(p=>!p.archived);if(!ps.length)return say('Add a product first.');
+ modal('Record stock movement',sel('pid','Product',ps.map(p=>[p.id,`${p.name} (${Q(p.stock,p.unit)})`]),pid||ps[0].id)+sel('type','Operation',[['Incoming','Incoming stock'],['Reduction','Stock reduction'],['Adjustment','Set counted stock']],'Incoming')+inp('qty','Quantity in the product’s unit','','number')+inp('reason','Reason'),f=>{tx(d=>{need(d,'warehouse');const p=d.products.find(x=>x.id===f.pid),n=qty(f.qty,p.unit);
+  const diff=f.type==='Incoming'?n:f.type==='Reduction'?-n:n-p.stock;if(!diff)fail('This does not change the stock.');move(d,p.id,diff,f.type,text(f.reason,'Reason'))});return true});
+}
+let rowLines=[];
+function rowHtml(l={}){
+ const ps=db.products.filter(p=>!p.archived||p.id===l.pid),p=ps.find(x=>x.id===l.pid);
+ return`<div class="card line">${sel('pid','Product',[['','Select product'],...ps.map(x=>[x.id,x.name])],l.pid||'')}<small class="avail"></small><div class="grid">${inp('qty','Quantity',l.q?dec(l.q,F[l.unit]):'','number')}${sel('unit','Unit',unitOpts(p),l.unit||p?.unit)}${inp('pp','Purchase price per <span class="pu">unit</span>',p?dec(l.pp,100):'','number')}${inp('sp','Selling price per <span class="pu">unit</span>',p?dec(l.sp,100):'','number')}</div><div class="row"><b class="sub"></b>${btn('delRow','Remove','','x')}</div></div>`;
+}
+const unitOpts=p=>p?Object.keys(F).filter(u=>DIM[u]===DIM[p.unit]).map(u=>[u,u]):[['','—']];
+const readRows=()=>[...document.querySelectorAll('.line')].map(e=>Object.fromEntries(['pid','qty','unit','pp','sp'].map(k=>[k,e.querySelector(`[name=${k}]`).value])));
+function recalc(){
+ const held=db.orders.find(o=>o.id===rowLines.oid)?.held||{},ok=[];let bad=false;
+ document.querySelectorAll('.line').forEach((e,i)=>{const r=readRows()[i],p=db.products.find(x=>x.id===r.pid),av=e.querySelector('.avail'),sub=e.querySelector('.sub');av.textContent=sub.textContent='';if(!p){bad=true;return}
+  const have=p.stock+(held[p.id]||0);av.textContent='Available: '+Q(have,p.unit);e.querySelectorAll('.pu').forEach(s=>s.textContent=p.unit);
+  try{const l={name:p.name,pu:p.unit,unit:r.unit,q:qty(r.qty,r.unit),pp:money(r.pp,'Purchase price'),sp:money(r.sp,'Selling price')},t=calc([l]);ok.push(l);
+   const base=l.q;sub.innerHTML=`Subtotal ${cur(t.sales)}<br><small>Cost ${cur(t.cost)}, profit ${cur(t.profit)}</small>`;if(base>have)av.textContent+='. Not enough stock.'}catch(x){bad=true;sub.textContent=r.qty?x.message:''}});
+ const t=calc(ok);$('#sum').innerHTML=stats([['Total quantity',sumQ(t.q)],['Purchase cost',cur(t.cost)],['Selling amount',cur(t.sales)],['Gross profit',cur(t.profit)]])+(bad?'<small>Incomplete rows are not included.</small>':'');
+}
+function orderForm(o){
+ if(!db.products.some(p=>!p.archived))return say('Add a product first.');
+ const ver=o?.history.length;rowLines={oid:o?.id};
+ modal(o?'Edit order #'+o.no:'New order',`<div class="grid">${inp('phone','Phone',o?.phone,'tel','list="cust"')}${inp('cname','Customer name',o?.cname)}</div><datalist id="cust">${db.customers.map(c=>`<option value="${esc(c.phone)}">${esc(c.name)}</option>`).join('')}</datalist>${inp('addr','Delivery address',o?.addr)}${sel('courier','Courier',courierOpts(),o?.courier||'')}<h2>Products</h2><div id="rows">${o?o.lines.map(rowHtml).join(''):rowHtml()}</div>${btn('addRow','Add product row')}<h2>Summary</h2><div id="sum"></div>`,f=>{saveOrder(f,readRows(),o?.id,ver);return true},o?'Save changes':'Confirm order');recalc();
+}
+function orderView(oid){
+ const u=me(),o=db.orders.find(x=>x.id===oid&&(u.role==='warehouse'||x.courier===u.id));if(!o)return close();
+ const w=u.role==='warehouse',v=w?o:courierView(o),hist=v.history.slice().reverse().map(h=>`<div class="card">${tag(h.status)} <small>${esc(h.note)} ${when(h.at)} ${w?esc(h.by):''}</small></div>`).join('');
+ let lines,acts=NEXT[o.status].filter(s=>w?!['Assigned'].includes(s):['In transit','Delivered','Failed'].includes(s)).map(s=>btn(s==='Failed'?'failed':'status',s==='Pending'?'Unassign':s==='Cancelled'?'Cancel order':'Mark '+s.toLowerCase(),o.id+'|'+s,s==='Cancelled'||s==='Failed'?'x':'p')).join('');
+ if(w){const t=totals([o]);lines=o.lines.map(l=>{const x=calc([l]);return`<div class="card"><div class="row"><b>${esc(l.name)}</b><span>${Q(l.q,l.unit)}</span></div><small>Buy ${cur(l.pp)}, sell ${cur(l.sp)} per ${l.pu}</small><div>Sales ${cur(x.sales)}, cost ${cur(x.cost)}, profit ${cur(x.profit)}</div></div>`}).join('')+stats([['Total amount',cur(t.sales)],['Purchase cost',cur(t.cost)],['Gross profit',cur(t.profit)],['Courier',esc(db.users.find(c=>c.id===o.courier)?.name||'None')]]);
+  if(['Pending','Assigned'].includes(o.status))acts+=btn('editO','Edit',o.id);
+  if(['Pending','Assigned','Failed'].includes(o.status))acts+=btn('assign','Assign or change courier',o.id);
+  if(['Failed','Cancelled'].includes(o.status)&&Object.keys(o.held).length)acts+=btn('return','Confirm stock returned',o.id)}
+ else lines=v.lines.map(l=>`<div class="card row"><b>${esc(l.name)}</b><span>${esc(l.qty)} ${esc(l.unit)}</span></div>`).join('');
+ modal('Order #'+v.no,`<div class="row"><b>${esc(v.cname)}</b>${tag(v.status)}</div><p>${esc(v.addr)}<br><a href="tel:${esc(v.phone.replace(/[^\d+]/g,''))}">Call ${esc(v.phone)}</a><br><small>Created ${when(v.created)}</small></p>${o.reason?`<p class="x">Failure reason: ${esc(o.reason)}</p>`:''}${lines}<div class="acts">${acts}</div><h2>History</h2>${hist}`);
+}
+function userForm(u,self){
+ modal(self?'Edit profile':u?'Edit courier':'Add courier',inp('name','Name',u?.name)+inp('phone','Phone',u?.phone,'tel')+inp('username','Username',u?.username)+inp('password',u?'New password (optional)':'Password','','password')+(self?inp('old','Current password','','password'):''),f=>{tx(d=>{const a=need(d,self?'':'warehouse'),x=u&&d.users.find(y=>y.id===u.id);
+  if(self&&(x.id!==a.id||hash(f.old,x.salt)!==x.hash))fail('Current password is wrong.');if(!self&&x&&x.role!=='courier')fail('Only courier accounts can be edited here.');saveUser(d,f,x,'courier')});return true});
+}
+function download(name,data){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'application/json'}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+function importFile(){
+ if(db.users.length&&me()?.role!=='warehouse')return say('Log in as warehouse to import.');
+ const i=document.createElement('input');i.type='file';i.accept='.json,application/json';
+ i.onchange=async()=>{try{let d;try{d=JSON.parse(await i.files[0].text())}catch(e){fail('This file is not valid JSON.')}if(!valid(d)||!d.users.length)fail('This is not a valid backup for this app.');
+  ask('Replace all current data with this backup?',()=>{localStorage.setItem(KEY,JSON.stringify(d));session(null);load();view='home';say('Backup restored. Log in again.')})}catch(e){err(e)}};i.click();
+}
+
+/* 12. Event handling: one delegated listener per event type */
+const ACT={
+ nav:v=>{view=v;q=flt='';render();scrollTo(0,0)},close,mode:()=>{reg=!reg;render()},logout:()=>{session(null);view='home';close();render()},
+ newO:()=>orderForm(),editO:i=>orderForm(findO(db,i)),order:orderView,
+ addRow:()=>{$('#rows').insertAdjacentHTML('beforeend',rowHtml());recalc()},delRow:(i,b)=>{b.closest('.line').remove();recalc()},
+ status:v=>{const[i,s]=v.split('|'),go=()=>{setStatus(i,s);say('Status updated.');render();orderView(i)};s==='Cancelled'||s==='Delivered'?modal('Please confirm',`<p>Mark this order ${s.toLowerCase()}?</p>`,()=>{go();return false},'Confirm'):go()},
+ failed:v=>{const i=v.split('|')[0];modal('Delivery failed',inp('reason','Why did the delivery fail?'),f=>{setStatus(i,'Failed',f.reason);return true})},
+ assign:i=>modal('Assign courier',sel('courier','Courier',courierOpts(),findO(db,i).courier),f=>{tx(d=>assign(d,findO(d,i),f.courier));return true}),
+ return:i=>ask('Have the goods physically arrived back at the warehouse?',()=>returnStock(i)),
+ editP:i=>productForm(db.products.find(p=>p.id===i)),stock:stockForm,
+ product:i=>{const p=db.products.find(x=>x.id===i);modal(esc(p.name),`<p>${esc(p.desc)}</p>`+stats([['Stock',Q(p.stock,p.unit)],['Minimum',Q(p.min,p.unit)],['Purchase price',cur(p.pp)],['Selling price',cur(p.sp)],['Gross profit per '+p.unit,cur(p.sp-p.pp)],['Created',when(p.created)],['Updated',when(p.updated)],['Product ID',esc(p.id)]])+'<h2>Stock history</h2>'+list(db.moves.filter(m=>m.pid===i).reverse(),moveCard,'No movements yet.'))},
+ delP:i=>{const used=db.orders.some(o=>o.lines.some(l=>l.pid===i)||o.held[i]);ask(used?'This product is used in orders, so it will be archived. Continue?':'Delete this product? Its movement history is kept.',()=>tx(d=>{need(d,'warehouse');if(d.orders.some(o=>o.lines.some(l=>l.pid===i)||o.held[i]))d.products.find(p=>p.id===i).archived=true;else d.products=d.products.filter(p=>p.id!==i)}))},
+ restore:i=>{tx(d=>{need(d,'warehouse');const p=d.products.find(x=>x.id===i);if(d.products.some(x=>!x.archived&&x.name.toLowerCase()===p.name.toLowerCase()))fail('An active product has this name.');p.archived=false});render()},
+ editC:i=>{const c=db.customers.find(x=>x.id===i);modal(c?'Edit customer':'Add customer',inp('name','Name',c?.name)+inp('phone','Phone',c?.phone,'tel')+inp('addr','Delivery address',c?.addr)+inp('notes','Notes',c?.notes),f=>{tx(d=>{need(d,'warehouse');const phone=phoneOf(f.phone);if(d.customers.some(x=>x.id!==i&&digits(x.phone)===digits(phone)))fail('A customer with this phone already exists.');const v={name:text(f.name,'Name'),phone,addr:text(f.addr,'Address'),notes:f.notes.trim()};const x=d.customers.find(y=>y.id===i);x?Object.assign(x,v):d.customers.push({id:id(d,'C'),...v})});return true})},
+ history:i=>modal('Order history',list(db.orders.filter(o=>o.cid===i).reverse(),orderCard,'No orders yet.')),
+ work:i=>modal('Courier activity',list(db.orders.filter(o=>o.courier===i).reverse(),orderCard,'No deliveries assigned.')),
+ editU:i=>userForm(db.users.find(u=>u.id===i)),profile:()=>userForm(me(),true),
+ toggle:i=>ask('Change this courier’s account status?',()=>tx(d=>{need(d,'warehouse');const u=d.users.find(x=>x.id===i&&x.role==='courier');u.active=!u.active})),
+ currency:()=>modal('Currency',inp('c','Currency code (amounts are not converted)',db.currency),f=>{tx(d=>{need(d,'warehouse');d.currency=text(f.c,'Currency').slice(0,8)});return true}),
+ export:()=>{need(db,'warehouse');download('warehouse-backup-'+day(now())+'.json',JSON.stringify(db,null,1))},
+ raw:()=>download('damaged-data.txt',corrupt),import:importFile,
+ reset:()=>{if(!corrupt)need(db,'warehouse');modal('Reset all data',`<p>This permanently deletes all accounts and records. Export a backup first.</p>${inp('w','Type RESET to confirm')}`,f=>{if(f.w!=='RESET')fail('Type RESET to confirm.');localStorage.removeItem(KEY);session(null);load();return true},'Delete everything')}
+};
+function err(e){if(!(e instanceof E))console.error(e);say(e instanceof E?e.message:'Something went wrong. Nothing was saved. Please try again.')}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;try{load();ACT[b.dataset.a](b.dataset.id,b)}catch(x){err(x);render()}});
+let busy=false;
+document.addEventListener('submit',e=>{e.preventDefault();if(busy)return;busy=true;const f=Object.fromEntries(new FormData(e.target));
+ try{if(e.target.id==='auth'){load();
+   if(!db.users.length){session(tx(d=>{if(d.users.length)fail('Setup is already done.');return saveUser(d,f,null,'warehouse').id}))}
+   else if(reg){tx(d=>{saveUser(d,f,null,'courier').active=false});reg=false;say('Registered. Ask the warehouse to activate your account.')}
+   else{const u=db.users.find(x=>x.username===f.username.trim().toLowerCase());if(!u||hash(f.password,u.salt)!==u.hash)fail('Wrong username or password.');if(!u.active)fail('This account is not active.');session(u.id)}
+   render()}
+  else if(onSubmit){const fn=onSubmit;if(fn(f)){close();render();say('Done.')}}}
+ catch(x){err(x)}finally{busy=false}});
+document.addEventListener('input',e=>{const t=e.target;
+ if(t.id==='search'){q=t.value;$('#list').innerHTML=view==='products'?productCards():view==='customers'?customerCards():orderCards()}
+ else if(t.closest('.line'))recalc()});
+document.addEventListener('change',e=>{const t=e.target,line=t.closest('.line');
+ if(line){if(t.name==='pid'){const p=db.products.find(x=>x.id===t.value);line.querySelector('[name=unit]').innerHTML=unitOpts(p).map(([v])=>`<option ${v===p?.unit?'selected':''}>${v}</option>`).join('');line.querySelector('[name=pp]').value=p?dec(p.pp,100):'';line.querySelector('[name=sp]').value=p?dec(p.sp,100):''}recalc()}
+ else if(t.name==='phone'&&$('#rows')){const c=db.customers.find(x=>digits(x.phone)===digits(t.value));if(c){$('[name=cname]').value=c.name;$('[name=addr]').value=c.addr}}
+ else if(!$('#dlg').contains(t)&&['flt','sort','range','from','to'].includes(t.name)){const v=t.value;if(t.name==='flt')flt=v;if(t.name==='sort')sort=v;if(t.name==='range')range=v;if(t.name==='from')from=v;if(t.name==='to')to=v;render()}});
+addEventListener('storage',()=>{load();render()});
+try{sid=localStorage.getItem(SKEY)}catch(e){}
+load();render();
+</script></body></html>
